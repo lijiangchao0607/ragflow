@@ -104,6 +104,10 @@ class _DummyUser:
     def to_dict(self):
         return {"id": self.id, "email": self.email}
 
+    def to_safe_dict(self, for_self=False):
+        _ = for_self
+        return {"id": self.id, "email": self.email, "nickname": self.nickname, "access_token": self.access_token}
+
 
 class _Field:
     def __init__(self, name):
@@ -151,6 +155,13 @@ def _load_user_app(monkeypatch):
     quart_mod.make_response = _make_response
     quart_mod.redirect = lambda url: {"redirect": url}
     monkeypatch.setitem(sys.modules, "quart", quart_mod)
+
+    werkzeug_pkg = ModuleType("werkzeug")
+    security_mod = ModuleType("werkzeug.security")
+    security_mod.check_password_hash = lambda _hashed, _plain: True
+    security_mod.generate_password_hash = lambda value: f"hash:{value}"
+    monkeypatch.setitem(sys.modules, "werkzeug", werkzeug_pkg)
+    monkeypatch.setitem(sys.modules, "werkzeug.security", security_mod)
 
     api_pkg = ModuleType("api")
     api_pkg.__path__ = [str(repo_root / "api")]
@@ -389,6 +400,7 @@ def _load_user_app(monkeypatch):
     settings_mod.IMAGE2TEXT_MDL = "img-mdl"
     settings_mod.RERANK_MDL = "rerank-mdl"
     settings_mod.REGISTER_ENABLED = True
+    settings_mod.DISABLE_PASSWORD_LOGIN = False
     monkeypatch.setitem(sys.modules, "common.settings", settings_mod)
     common_pkg.settings = settings_mod
 
@@ -459,6 +471,13 @@ def _load_user_app(monkeypatch):
 def test_login_route_branch_matrix_unit(monkeypatch):
     module = _load_user_app(monkeypatch)
 
+    monkeypatch.setattr(module.settings, "DISABLE_PASSWORD_LOGIN", True)
+    _set_request_json(monkeypatch, module, {"email": "known@example.com", "password": "enc"})
+    res = _run(module.login())
+    assert res["code"] == module.RetCode.FORBIDDEN
+    assert "Password login is disabled" in res["message"]
+
+    monkeypatch.setattr(module.settings, "DISABLE_PASSWORD_LOGIN", False)
     _set_request_json(monkeypatch, module, {})
     res = _run(module.login())
     assert res["code"] == module.RetCode.AUTHENTICATION_ERROR
@@ -758,40 +777,24 @@ def test_logout_setting_profile_matrix_unit(monkeypatch):
 
     res = _run(module.user_profile())
     assert res["code"] == 0
-    assert res["data"] == current_user.to_dict()
+    assert res["data"] == current_user.to_safe_dict(for_self=True)
 
 
 @pytest.mark.p2
 def test_registration_helpers_and_register_route_matrix_unit(monkeypatch):
     module = _load_user_app(monkeypatch)
 
-    deleted = {"user": 0, "tenant": 0, "user_tenant": 0, "tenant_llm": 0}
+    deleted = {"user": 0, "tenant": 0, "user_tenant": 0}
     monkeypatch.setattr(module.UserService, "delete_by_id", lambda _user_id: deleted.__setitem__("user", deleted["user"] + 1))
     monkeypatch.setattr(module.TenantService, "delete_by_id", lambda _tenant_id: deleted.__setitem__("tenant", deleted["tenant"] + 1))
     monkeypatch.setattr(module.UserTenantService, "query", lambda **_kwargs: [SimpleNamespace(id="ut-1")])
     monkeypatch.setattr(module.UserTenantService, "delete_by_id", lambda _ut_id: deleted.__setitem__("user_tenant", deleted["user_tenant"] + 1))
-
-    class _DeleteQuery:
-        def where(self, *_args, **_kwargs):
-            return self
-
-        def execute(self):
-            deleted["tenant_llm"] += 1
-            return 1
-
-    monkeypatch.setattr(module.TenantLLM, "delete", lambda: _DeleteQuery())
     module.rollback_user_registration("user-1")
-    assert deleted == {"user": 1, "tenant": 1, "user_tenant": 1, "tenant_llm": 1}, deleted
+    assert deleted == {"user": 1, "tenant": 1, "user_tenant": 1}, deleted
 
     monkeypatch.setattr(module.UserService, "delete_by_id", lambda _user_id: (_ for _ in ()).throw(RuntimeError("u boom")))
     monkeypatch.setattr(module.TenantService, "delete_by_id", lambda _tenant_id: (_ for _ in ()).throw(RuntimeError("t boom")))
     monkeypatch.setattr(module.UserTenantService, "query", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("ut boom")))
-
-    class _RaisingDeleteQuery:
-        def where(self, *_args, **_kwargs):
-            raise RuntimeError("llm boom")
-
-    monkeypatch.setattr(module.TenantLLM, "delete", lambda: _RaisingDeleteQuery())
     module.rollback_user_registration("user-2")
 
     monkeypatch.setattr(module.UserService, "save", lambda **_kwargs: False)

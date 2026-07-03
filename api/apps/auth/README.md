@@ -40,6 +40,18 @@ github_config = {
     "redirect_uri": "https://your-app.com/v1/user/oauth/callback/<channel>"
 }
 
+# DingTalk OAuth configuration
+dingtalk_config = {
+    "type": "dingtalk",
+    "client_id": "your_client_id",
+    "client_secret": "your_client_secret",
+    "redirect_uri": "https://your-app.com/api/v1/auth/oauth/dingtalk/callback",
+    "display_name": "DingTalk",
+    "icon": "dingtalk",
+    "corp_id": "dingxxxxxxxxxxxxxxxx",
+    "scope": "openid"
+}
+
 # Get client instance
 client = get_auth_client(oauth_config)
 ```
@@ -74,3 +86,7 @@ All authentication methods return user information following this structure:
     "avatar_url": "https://example.com/avatar.jpg"
 }
 ```
+
+For DingTalk login, RAGFlow expects the user record to include a corporate email
+address. If DingTalk does not return an email address, the callback flow will
+stop before account creation.

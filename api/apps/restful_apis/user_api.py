@@ -89,6 +89,14 @@ async def login():
         schema:
           type: object
     """
+    if settings.DISABLE_PASSWORD_LOGIN:
+        logging.warning("Login failed: password login is disabled by configuration")
+        return get_json_result(
+            data=False,
+            code=RetCode.FORBIDDEN,
+            message="Password login is disabled, please sign in with your SSO provider!",
+        )
+
     json_body = await get_request_json()
     if not json_body:
         logging.warning("Login failed: invalid or empty JSON body")

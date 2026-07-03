@@ -22,7 +22,7 @@ from pathlib import Path
 from quart import Blueprint, Quart, request, g, current_app, session, jsonify
 from itsdangerous.url_safe import URLSafeTimedSerializer as Serializer
 from quart_cors import cors
-from common.constants import StatusEnum, RetCode
+from common.constants import ActiveEnum, StatusEnum, RetCode
 from api.db.db_models import close_connection, APIToken
 from api.db.services import UserService
 from api.utils.json_encode import CustomJSONEncoder
@@ -134,13 +134,46 @@ def _load_user_from_session():
     if not users:
         return None
     user = users[0]
-    access_token = str(user.access_token or "").strip()
-    if not access_token or len(access_token) < 32 or access_token.startswith("INVALID_"):
+    if not _is_auth_eligible_user(user):
         return None
     logging.debug("Authenticated request via session fallback for user_id=%s", user_id)
     g.auth_type = AUTH_JWT
     g.user = user
     return user
+
+
+def _has_valid_access_token(user) -> bool:
+    access_token = str(getattr(user, "access_token", "") or "").strip()
+    return bool(access_token) and len(access_token) >= 32 and not access_token.startswith("INVALID_")
+
+
+def _is_active_user(user) -> bool:
+    is_active = getattr(user, "is_active", ActiveEnum.ACTIVE.value)
+    if isinstance(is_active, bool):
+        return is_active
+    return str(is_active).strip() == ActiveEnum.ACTIVE.value
+
+
+def _is_valid_user_status(user) -> bool:
+    status = getattr(user, "status", StatusEnum.VALID.value)
+    return str(status).strip() == StatusEnum.VALID.value
+
+
+def _is_enabled_login_channel(user) -> bool:
+    if not settings.DISABLE_PASSWORD_LOGIN:
+        return True
+    login_channel = str(getattr(user, "login_channel", "") or "").strip().lower()
+    return login_channel != "password"
+
+
+def _is_auth_eligible_user(user) -> bool:
+    return (
+        bool(user)
+        and _is_valid_user_status(user)
+        and _is_active_user(user)
+        and _is_enabled_login_channel(user)
+        and _has_valid_access_token(user)
+    )
 
 
 def _load_user(auth_types=None):
@@ -174,7 +207,7 @@ def _load_user(auth_types=None):
             objs = APIToken.query(beta=auth_token)
             if objs:
                 user = UserService.query(id=objs[0].tenant_id, status=StatusEnum.VALID.value)
-                if user:
+                if user and _is_auth_eligible_user(user[0]):
                     g.auth_type = AUTH_BETA
                     g.user = user[0]
                     return user[0]
@@ -199,8 +232,7 @@ def _load_user(auth_types=None):
 
             user = UserService.query(access_token=access_token, status=StatusEnum.VALID.value)
             if user:
-                if not user[0].access_token or not user[0].access_token.strip():
-                    logging.warning(f"User {user[0].email} has empty access_token in database")
+                if not _is_auth_eligible_user(user[0]):
                     return _load_user_from_session()
                 g.auth_type = AUTH_JWT
                 g.user = user[0]
@@ -216,8 +248,7 @@ def _load_user(auth_types=None):
             if objs:
                 user = UserService.query(id=objs[0].tenant_id, status=StatusEnum.VALID.value)
                 if user:
-                    if not user[0].access_token or not user[0].access_token.strip():
-                        logging.warning(f"User {user[0].email} has empty access_token in database")
+                    if not _is_auth_eligible_user(user[0]):
                         return _load_user_from_session() if AUTH_JWT in auth_types else None
                     g.auth_type = AUTH_API
                     g.user = user[0]
@@ -306,7 +337,7 @@ def login_user(user, remember=False, duration=None, force=False, fresh=True):
         marked as not "fresh". Defaults to ``True``.
     :type fresh: bool
     """
-    if not force and not user.is_active:
+    if not force and (not _is_active_user(user) or not _is_enabled_login_channel(user)):
         return False
 
     session["_user_id"] = user.id

@@ -17,11 +17,13 @@
 import base64
 import click
 import re
+import secrets
 
 from quart import Quart
 from werkzeug.security import generate_password_hash
 
 from api.db.services import UserService
+from common.constants import ActiveEnum, StatusEnum
 
 
 @click.command('reset-password', help='Reset the account password.')
@@ -74,6 +76,61 @@ def reset_email(email, new_email, email_confirm):
     click.echo(click.style('Congratulations!, email has been reset.', fg='green'))
 
 
+@click.command('sync-dingtalk-users', help='Disable DingTalk users who are no longer active in DingTalk.')
+@click.option('--dry-run', is_flag=True, help='Preview which users would be disabled without persisting any changes.')
+def sync_dingtalk_users(dry_run):
+    from api.apps.auth.dingtalk import DingTalkAuthClient
+    from common import settings
+
+    oauth_config = getattr(settings, "OAUTH_CONFIG", {}) or {}
+    dingtalk_config = oauth_config.get("dingtalk")
+    if not dingtalk_config:
+        raise click.ClickException("oauth.dingtalk config is missing")
+
+    client = DingTalkAuthClient(dingtalk_config)
+    active_emails = client.list_active_user_emails()
+    local_users = UserService.query(login_channel="dingtalk", status=StatusEnum.VALID.value)
+
+    disabled_count = 0
+    skipped_inactive = 0
+    missing_email = 0
+
+    for user in local_users:
+        email = str(getattr(user, "email", "") or "").strip().lower()
+        if not email:
+            missing_email += 1
+            continue
+        if email in active_emails:
+            continue
+        if str(getattr(user, "is_active", ActiveEnum.ACTIVE.value)).strip() != ActiveEnum.ACTIVE.value:
+            skipped_inactive += 1
+            continue
+
+        disabled_count += 1
+        if dry_run:
+            click.echo(f"[dry-run] would disable {email}")
+            continue
+
+        UserService.update_user(
+            user.id,
+            {
+                "is_active": ActiveEnum.INACTIVE.value,
+                "access_token": f"INVALID_{secrets.token_hex(16)}",
+            },
+        )
+        click.echo(f"disabled {email}")
+
+    click.echo(
+        "sync complete: "
+        f"active_emails={len(active_emails)} "
+        f"local_dingtalk_users={len(local_users)} "
+        f"disabled={disabled_count} "
+        f"skipped_inactive={skipped_inactive} "
+        f"missing_email={missing_email}"
+    )
+
+
 def register_commands(app: Quart):
     app.cli.add_command(reset_password)
     app.cli.add_command(reset_email)
+    app.cli.add_command(sync_dingtalk_users)

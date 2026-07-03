@@ -218,6 +218,8 @@ def test_status_branch_matrix_unit(monkeypatch):
 def test_get_config_returns_register_enabled_unit(monkeypatch):
     module = _load_system_module(monkeypatch)
     monkeypatch.setattr(module.settings, "REGISTER_ENABLED", False)
+    monkeypatch.setattr(module.settings, "DISABLE_PASSWORD_LOGIN", True)
     res = module.get_config()
     assert res["code"] == 0
     assert res["data"]["registerEnabled"] is False
+    assert res["data"]["disablePasswordLogin"] is True

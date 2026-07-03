@@ -155,12 +155,14 @@ def test_load_user_api_token_fallback_and_fallback_exception(monkeypatch, caplog
 
     monkeypatch.setattr(apps_module.Serializer, "loads", _raise_decode)
 
-    fallback_user_empty_token = SimpleNamespace(email="fallback@example.com", access_token="")
+    fallback_user_empty_token = SimpleNamespace(email="fallback@example.com", access_token="", is_active="1", status="1")
     valid_token = "a" * 32
     beta_user = SimpleNamespace(
         id="tenant-1",
         email="embed@example.com",
         access_token=valid_token,
+        is_active="1",
+        status="1",
     )
 
     async def _case():
@@ -209,9 +211,16 @@ def test_load_user_session_fallback(monkeypatch, caplog):
     quart_app, apps_module = _load_apps_module(monkeypatch)
 
     valid_token = "a" * 32
-    valid_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token=valid_token)
-    invalid_token_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token="INVALID_deadbeef")
-    short_token_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token="too-short")
+    valid_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token=valid_token, is_active="1", status="1")
+    invalid_token_user = SimpleNamespace(
+        id="user-1",
+        email="oidc@example.com",
+        access_token="INVALID_deadbeef",
+        is_active="1",
+        status="1",
+    )
+    short_token_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token="too-short", is_active="1", status="1")
+    inactive_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token=valid_token, is_active="0", status="1")
 
     async def _case():
         # No Authorization header but a valid session: helper resolves the user.
@@ -246,6 +255,14 @@ def test_load_user_session_fallback(monkeypatch, caplog):
             monkeypatch.setattr(apps_module.UserService, "query", lambda **_kw: [short_token_user])
             assert apps_module._load_user() is None
 
+        # Inactive users are rejected even when a session cookie exists.
+        async with quart_app.test_request_context("/"):
+            from quart import session
+
+            session["_user_id"] = "user-1"
+            monkeypatch.setattr(apps_module.UserService, "query", lambda **_kw: [inactive_user])
+            assert apps_module._load_user() is None
+
         # No session and no header → still None.
         async with quart_app.test_request_context("/"):
             assert apps_module._load_user() is None
@@ -274,7 +291,7 @@ def test_load_user_session_fallback_after_token_paths_fail(monkeypatch):
     quart_app, apps_module = _load_apps_module(monkeypatch)
 
     valid_token = "b" * 32
-    valid_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token=valid_token)
+    valid_user = SimpleNamespace(id="user-1", email="oidc@example.com", access_token=valid_token, is_active="1", status="1")
 
     def _raise_decode(_self, _auth):
         raise RuntimeError("jwt decode boom")
@@ -313,8 +330,62 @@ def test_login_required_timing_and_login_user_inactive(monkeypatch, caplog):
             inactive_user = SimpleNamespace(id="user-1", is_active=False)
             assert apps_module.login_user(inactive_user) is False
 
+            string_inactive_user = SimpleNamespace(id="user-2", is_active="0")
+            assert apps_module.login_user(string_inactive_user) is False
+
+            monkeypatch.setattr(apps_module.settings, "DISABLE_PASSWORD_LOGIN", True)
+            password_user = SimpleNamespace(id="user-3", is_active="1", login_channel="password")
+            assert apps_module.login_user(password_user) is False
+            monkeypatch.setattr(apps_module.settings, "DISABLE_PASSWORD_LOGIN", False)
+
     _run(_case())
     assert "api_timing login_required" in caplog.text
+
+
+@pytest.mark.p2
+def test_load_user_rejects_inactive_jwt_api_and_password_disabled_unit(monkeypatch):
+    quart_app, apps_module = _load_apps_module(monkeypatch)
+
+    valid_token = "c" * 32
+    inactive_user = SimpleNamespace(
+        id="tenant-1",
+        email="inactive@example.com",
+        access_token=valid_token,
+        is_active="0",
+        status="1",
+    )
+    password_user = SimpleNamespace(
+        id="tenant-1",
+        email="password@example.com",
+        access_token=valid_token,
+        is_active="1",
+        status="1",
+        login_channel="password",
+    )
+
+    async def _case():
+        async with quart_app.test_request_context("/", headers={"Authorization": "Bearer jwt-token"}):
+            monkeypatch.setattr(apps_module.Serializer, "loads", lambda _self, _auth: valid_token)
+            monkeypatch.setattr(apps_module.UserService, "query", lambda **_kwargs: [inactive_user])
+            assert apps_module._load_user() is None
+
+        async with quart_app.test_request_context("/", headers={"Authorization": "Bearer api-token"}):
+            monkeypatch.setattr(apps_module.APIToken, "query", lambda **_kwargs: [SimpleNamespace(tenant_id="tenant-1")])
+            monkeypatch.setattr(
+                apps_module.UserService,
+                "query",
+                lambda **kwargs: [inactive_user] if kwargs.get("id") == "tenant-1" else [],
+            )
+            assert apps_module._load_user(auth_types=[apps_module.AUTH_API]) is None
+
+        async with quart_app.test_request_context("/", headers={"Authorization": "Bearer jwt-token"}):
+            monkeypatch.setattr(apps_module.Serializer, "loads", lambda _self, _auth: valid_token)
+            monkeypatch.setattr(apps_module.settings, "DISABLE_PASSWORD_LOGIN", True)
+            monkeypatch.setattr(apps_module.UserService, "query", lambda **_kwargs: [password_user])
+            assert apps_module._load_user() is None
+            monkeypatch.setattr(apps_module.settings, "DISABLE_PASSWORD_LOGIN", False)
+
+    _run(_case())
 
 
 @pytest.mark.p2

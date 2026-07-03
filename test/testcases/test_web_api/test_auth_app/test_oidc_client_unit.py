@@ -51,6 +51,18 @@ def _load_auth_modules(monkeypatch):
     common_pkg.__path__ = [str(repo_root / "common")]
     monkeypatch.setitem(sys.modules, "common", common_pkg)
 
+    http_client_mod = ModuleType("common.http_client")
+
+    async def _default_async_request(*_args, **_kwargs):
+        return _FakeResponse({})
+
+    def _default_sync_request(*_args, **_kwargs):
+        return _FakeResponse({})
+
+    http_client_mod.async_request = _default_async_request
+    http_client_mod.sync_request = _default_sync_request
+    monkeypatch.setitem(sys.modules, "common.http_client", http_client_mod)
+
     api_pkg = ModuleType("api")
     api_pkg.__path__ = [str(repo_root / "api")]
     apps_pkg = ModuleType("api.apps")
@@ -98,13 +110,20 @@ def _load_auth_init_module(monkeypatch):
     repo_root = Path(__file__).resolve().parents[4]
 
     github_mod = ModuleType("api.apps.auth.github")
+    dingtalk_mod = ModuleType("api.apps.auth.dingtalk")
 
     class _StubGithubOAuthClient:
         def __init__(self, config):
             self.config = config
 
+    class _StubDingTalkAuthClient:
+        def __init__(self, config):
+            self.config = config
+
     github_mod.GithubOAuthClient = _StubGithubOAuthClient
+    dingtalk_mod.DingTalkAuthClient = _StubDingTalkAuthClient
     monkeypatch.setitem(sys.modules, "api.apps.auth.github", github_mod)
+    monkeypatch.setitem(sys.modules, "api.apps.auth.dingtalk", dingtalk_mod)
 
     init_path = repo_root / "api" / "apps" / "auth" / "__init__.py"
     init_spec = importlib.util.spec_from_file_location(
@@ -538,6 +557,10 @@ def test_get_auth_client_type_inference_and_unsupported(monkeypatch):
         def __init__(self, config):
             self.config = config
 
+    class _FakeDingTalkClient:
+        def __init__(self, config):
+            self.config = config
+
     monkeypatch.setattr(
         auth_module,
         "CLIENT_TYPES",
@@ -545,6 +568,7 @@ def test_get_auth_client_type_inference_and_unsupported(monkeypatch):
             "oauth2": _FakeOAuth2Client,
             "oidc": _FakeOidcClient,
             "github": _FakeGithubClient,
+            "dingtalk": _FakeDingTalkClient,
         },
     )
 
@@ -553,6 +577,9 @@ def test_get_auth_client_type_inference_and_unsupported(monkeypatch):
 
     oauth_client = auth_module.get_auth_client({})
     assert isinstance(oauth_client, _FakeOAuth2Client)
+
+    dingtalk_client = auth_module.get_auth_client({"type": "dingtalk", "client_id": "cid"})
+    assert isinstance(dingtalk_client, _FakeDingTalkClient)
 
     with pytest.raises(ValueError, match="Unsupported type: invalid"):
         auth_module.get_auth_client({"type": "invalid"})
